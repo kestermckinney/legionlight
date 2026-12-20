@@ -27,6 +27,12 @@ pub const BLEND_INTERVAL_MIN: u16 = 10;
 pub const BLEND_INTERVAL_MAX: u16 = 2000;
 pub const BLEND_INTERVAL_DEFAULT: u16 = 50;
 
+/// Seconds for one complete red-to-red Cycle sweep. The player divides this
+/// duration into 360 equal hue divisions.
+pub const CYCLE_DURATION_MIN: u16 = 1;
+pub const CYCLE_DURATION_MAX: u16 = 3600;
+pub const CYCLE_DURATION_DEFAULT: u16 = 20;
+
 /// Schema version of the persisted document.
 pub const STATE_VERSION: u8 = 1;
 
@@ -100,6 +106,8 @@ pub enum Effect {
     CustomCycle,
     /// Software effect: drifts gradually between random colours.
     RandomBlend,
+    /// Software effect: sweeps linearly through the full hue spectrum.
+    Cycle,
 }
 impl Effect {
     pub fn label(self) -> &'static str {
@@ -109,11 +117,12 @@ impl Effect {
             Self::ColourCycle => "Lenovo colours",
             Self::CustomCycle => "Custom palette",
             Self::RandomBlend => "Random blend",
+            Self::Cycle => "Cycle",
         }
     }
     /// Played by software over LampArray rather than by the firmware.
     pub fn is_live(self) -> bool {
-        matches!(self, Self::CustomCycle | Self::RandomBlend)
+        matches!(self, Self::CustomCycle | Self::RandomBlend | Self::Cycle)
     }
 }
 
@@ -138,10 +147,13 @@ pub struct LightingState {
     pub profile: Option<u8>,
     #[serde(default = "default_blend_interval")]
     pub blend_interval_ms: u16,
+    #[serde(default = "default_cycle_duration")]
+    pub cycle_duration_secs: u16,
 }
 
 fn default_effect_speed() -> u8 { 2 }
 fn default_blend_interval() -> u16 { BLEND_INTERVAL_DEFAULT }
+fn default_cycle_duration() -> u16 { CYCLE_DURATION_DEFAULT }
 
 // Preserve version-1 presets from the old 24-zone UI by using their first colour.
 fn deserialize_zones<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<[Rgb; ZONE_COUNT], D::Error> {
@@ -164,6 +176,7 @@ impl Default for LightingState {
             palette: Vec::new(),
             profile: None,
             blend_interval_ms: BLEND_INTERVAL_DEFAULT,
+            cycle_duration_secs: CYCLE_DURATION_DEFAULT,
         }
     }
 }
@@ -241,6 +254,9 @@ impl LightingState {
         if !(BLEND_INTERVAL_MIN..=BLEND_INTERVAL_MAX).contains(&self.blend_interval_ms) {
             return Err(format!("blend interval must be {BLEND_INTERVAL_MIN}–{BLEND_INTERVAL_MAX} ms"));
         }
+        if !(CYCLE_DURATION_MIN..=CYCLE_DURATION_MAX).contains(&self.cycle_duration_secs) {
+            return Err(format!("cycle duration must be {CYCLE_DURATION_MIN}–{CYCLE_DURATION_MAX} seconds"));
+        }
         if self.version != STATE_VERSION {
             return Err(format!("unsupported state version {} (expected {STATE_VERSION})", self.version));
         }
@@ -307,8 +323,12 @@ mod preset_tests {
             "zones":[{"r":255,"g":0,"b":0}]});
         let mut state: LightingState = serde_json::from_value(old).unwrap();
         assert_eq!(state.effect, Effect::Static);
-        for effect in [Effect::Static, Effect::Breathe, Effect::ColourCycle] {
+        assert_eq!(state.blend_interval_ms, BLEND_INTERVAL_DEFAULT);
+        assert_eq!(state.cycle_duration_secs, CYCLE_DURATION_DEFAULT);
+        for effect in [Effect::Static, Effect::Breathe, Effect::ColourCycle,
+            Effect::CustomCycle, Effect::RandomBlend, Effect::Cycle] {
             state.effect = effect;
+            state.cycle_duration_secs = 60;
             let saved = serde_json::to_vec(&state).unwrap();
             assert_eq!(serde_json::from_slice::<LightingState>(&saved).unwrap(), state);
         }
@@ -348,13 +368,13 @@ impl ProfileSet {
         Ok(())
     }
     /// Replace the displayed settings with what the firmware reports. Live effects
-    /// (custom palette, random blend) are not stored in firmware, so a draft live
-    /// slot is kept while its steady fallback colour still matches the firmware's.
+    /// (custom palette, random blend, cycle) are not stored in firmware, so a draft
+    /// live slot is kept while its steady fallback colour still matches the firmware's.
     pub fn apply_firmware(&mut self, fw: &crate::lighting::protocol::FirmwareProfiles) {
         for (state, slot) in self.profiles.iter_mut().zip(&fw.slots) {
-            let keeps_palette = state.effect.is_live() && slot.enabled
+            let keeps_live = state.effect.is_live() && slot.enabled
                 && slot.effect == Effect::Static && Some(state.fallback_colour()) == slot.colour;
-            if slot.enabled && !keeps_palette {
+            if slot.enabled && !keeps_live {
                 state.effect = slot.effect;
                 if (1..=3).contains(&slot.speed) { state.effect_speed = slot.speed; }
                 if let Some(colour) = slot.colour { state.zones[0] = colour; }
@@ -399,6 +419,18 @@ mod profile_set_tests {
         state.validate().unwrap();
         state.palette.push(Rgb::OFF);
         assert!(state.validate().is_err());
+    }
+    #[test]
+    fn cycle_duration_is_validated() {
+        let mut state = LightingState { effect: Effect::Cycle, ..LightingState::default() };
+        for seconds in [CYCLE_DURATION_MIN, 10, 20, 30, 60, CYCLE_DURATION_MAX] {
+            state.cycle_duration_secs = seconds;
+            assert!(state.validate().is_ok());
+        }
+        for seconds in [0, CYCLE_DURATION_MAX + 1] {
+            state.cycle_duration_secs = seconds;
+            assert!(state.validate().is_err());
+        }
     }
     #[test]
     fn full_profile_set_round_trips_and_legacy_presets_survive() {

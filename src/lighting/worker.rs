@@ -13,7 +13,7 @@ pub enum Command {
     ReadProfiles,
     /// Fade the backlight down to `level` (0 = off) without touching stored profiles.
     /// Replies `true` if it dimmed, `false` if the keyboard was already that dark.
-    /// A playing custom palette is paused and resumes on [`Command::Wake`].
+    /// A playing live effect is paused and resumes on [`Command::Wake`].
     Dim { level: u8, reply: Sender<Result<bool, String>> },
     /// Undo [`Command::Dim`]. A no-op when not dimmed.
     Wake { reply: Sender<Result<(), String>> },
@@ -45,7 +45,7 @@ impl Worker {
             let mut device = None;
             let mut live: Option<palette::Session> = None;
             let mut pending = None;
-            // While idle-dimmed: the level to restore and a palette to resume.
+            // While idle-dimmed: the level to restore and a live effect to resume.
             let mut dimmed: Option<(u8, Option<LightingState>)> = None;
             loop {
                 let received = if let Some(command)=pending.take() { Ok(command) }
@@ -60,11 +60,11 @@ impl Worker {
                             Ok(true) => {},
                             Ok(false) => {
                                 drop(live.take());
-                                let _=tx.send("Custom palette stopped — firmware hotkey selected a profile".into());
+                                let _=tx.send("Live effect stopped — firmware hotkey selected a profile".into());
                             },
                             Err(error) => {
                                 drop(live.take());
-                                let _=tx.send(format!("Palette stopped: {error}"));
+                                let _=tx.send(format!("Live effect stopped: {error}"));
                             },
                         }
                         continue;
@@ -137,10 +137,8 @@ impl Worker {
                     }
                     other => command=other,
                 }
-                // An explicit lighting change supersedes an idle dim.
-                if matches!(command,Command::Apply(_)|Command::ConfigureProfiles(_)) { dimmed=None; }
                 if matches!(command,Command::ReadProfiles) {
-                    // Reading steps through the firmware slots, so a playing palette
+                    // Reading steps through the firmware slots, so a playing live effect
                     // is stopped first and started again afterwards.
                     let resume=live.as_ref().map(|session|session.state().clone());
                     let result=(||->Result<FirmwareProfiles,String> {
@@ -162,7 +160,7 @@ impl Worker {
                     if let Some(state)=resume {
                         match palette::Session::begin(state) {
                             Ok(session)=>live=Some(session),
-                            Err(error)=>{ let _=tx.send(format!("Palette stopped: {error}")); },
+                            Err(error)=>{ let _=tx.send(format!("Live effect stopped: {error}")); },
                         }
                     }
                     continue;
@@ -170,13 +168,15 @@ impl Worker {
                 let configuring=matches!(command,Command::ConfigureProfiles(_));
                 let start=Instant::now();
                 let result=(||->Result<Option<Effect>,String> {
-                    if let Some(mut session)=live.take() { session.finish()?; }
+                    // Encode and validate before finishing the old session, whose
+                    // cleanup also writes to firmware.
                     let (reports,active)=match &command {
                         Command::Apply(state)=>(protocol::reports_for(state),state),
                         Command::ConfigureProfiles(set)=>(protocol::profile_reports(set),&set.profiles[set.selected]),
                         _=>unreachable!(),
                     };
                     let reports=reports.map_err(|e|e.to_string())?;
+                    if let Some(mut session)=live.take() { session.finish()?; }
                     if device.is_none() {
                         let path=hid::lighting_node().map_err(|e|e.to_string())?;
                         device=Some(hid::Device::open_for_write(path).map_err(|e|e.to_string())?);
@@ -192,8 +192,14 @@ impl Worker {
                         Ok(Some(active.effect))
                     }else{Ok(None)}
                 })();
+                // Only a successfully applied lighting change supersedes an idle
+                // dim; rejected commands must preserve the saved wake-up state.
+                if result.is_ok() && matches!(command,Command::Apply(_)|Command::ConfigureProfiles(_)) {
+                    dimmed=None;
+                }
                 let message=match result {
                     Ok(Some(Effect::RandomBlend))=>"Random blend playing · the chosen colour is the firmware fallback".into(),
+                    Ok(Some(Effect::Cycle))=>"Cycle playing · the chosen colour is the firmware fallback".into(),
                     Ok(Some(_))=>"Custom palette playing · keep the app open · first colour is the firmware fallback".into(),
                     Ok(None) if configuring=>"All three Fn+Space profiles saved".into(),
                     Ok(None)=>format!("Keyboard update sent in {} ms",start.elapsed().as_millis()),
