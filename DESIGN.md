@@ -303,6 +303,15 @@ Implemented today: `main`, `app`, `view`, `ui_tests`, `model` and
 `lighting::{protocol, descriptor, hid, palette, worker}`. `panels`, `settings` and
 the `(Phase 4)` module are planned, not present.
 
+The current one-zone app also has three app-driven LampArray effects: Custom
+palette, Random blend, and Cycle. Cycle maps elapsed time linearly across 360
+HSV hue divisions at full saturation/value, starting and ending at red. Its
+persisted full-cycle duration (10/20/30/60 seconds in the UI) is divided by 360
+to obtain the nominal delay between 1° steps, subject to the device's minimum
+update interval. Elapsed-time colour lookup prevents HID and polling overhead
+from stretching the period. Like the other live effects, it saves only a static
+fallback colour in the firmware.
+
 **`model.rs` and `lighting/protocol.rs` import no `gpui` and no `libc`.** They are
 unit-tested on any machine, hardware or not. That split is what makes the protocol
 testable and the UI testable, independently.

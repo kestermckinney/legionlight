@@ -1,5 +1,5 @@
-//! App-driven playback of the live effects (custom palette and random blend) using
-//! the experimentally verified standard LampArray path. Frames never write CB
+//! App-driven playback of live effects (custom palette, random blend and cycle)
+//! using the experimentally verified standard LampArray path. Frames never write CB
 //! profiles. The saved profile holds a steady fallback colour.
 use std::{thread, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use super::{hid, protocol};
@@ -47,15 +47,7 @@ impl Blend {
     fn random_colour(&mut self) -> Rgb {
         let hue = (self.next_random() % 3600) as f64 / 10.0;
         let saturation = 0.6 + (self.next_random() % 401) as f64 / 1000.0;
-        let chroma = saturation;
-        let x = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
-        let (r, g, b) = match (hue / 60.0) as u32 {
-            0 => (chroma, x, 0.0), 1 => (x, chroma, 0.0), 2 => (0.0, chroma, x),
-            3 => (0.0, x, chroma), 4 => (x, 0.0, chroma), _ => (chroma, 0.0, x),
-        };
-        let m = 1.0 - chroma;
-        let byte = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
-        Rgb::new(byte(r), byte(g), byte(b))
+        hsv_colour(hue, saturation)
     }
     /// Advance one step and return the new colour.
     pub fn step(&mut self) -> Rgb {
@@ -69,6 +61,42 @@ impl Blend {
     }
 }
 
+/// Convert a full-value HSV colour to RGB without perceptual correction.
+fn hsv_colour(hue: f64, saturation: f64) -> Rgb {
+    let chroma = saturation;
+    let x = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let (r, g, b) = match (hue / 60.0) as u32 {
+        0 => (chroma, x, 0.0), 1 => (x, chroma, 0.0), 2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma), 4 => (x, 0.0, chroma), _ => (chroma, 0.0, x),
+    };
+    let m = 1.0 - chroma;
+    let byte = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Rgb::new(byte(r), byte(g), byte(b))
+}
+
+const CYCLE_STEPS: u32 = 360;
+
+/// A linear red-to-red spectrum sweep, mapped directly from elapsed time so
+/// HID and polling delays cannot stretch the selected full-cycle duration.
+struct Cycle {
+    period: Duration,
+}
+impl Cycle {
+    fn new(duration_secs: u16) -> Self {
+        Self { period: Duration::from_secs(u64::from(duration_secs)) }
+    }
+    fn colour_at(&self, elapsed: Duration) -> Rgb {
+        let position = elapsed.as_secs_f64() / self.period.as_secs_f64();
+        let hue = (position * CYCLE_STEPS as f64) % CYCLE_STEPS as f64;
+        hsv_colour(hue, 1.0)
+    }
+}
+
+/// Nominal frame delay for 1° hue divisions; colour lookup uses elapsed time.
+fn cycle_interval(duration_secs: u16) -> Duration {
+    Duration::from_secs(u64::from(duration_secs)) / CYCLE_STEPS
+}
+
 /// One LampArray frame of `colour` at the profile's brightness.
 pub fn colour_frame(colour: Rgb, brightness: u8) -> [u8; 10] {
     let intensity = f64::from(brightness) / 9.0;
@@ -78,6 +106,12 @@ pub fn colour_frame(colour: Rgb, brightness: u8) -> [u8; 10] {
 
 fn seed() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0x9E37_79B9_7F4A_7C15)
+}
+
+enum Playback {
+    Palette,
+    Blend(Blend),
+    Cycle(Cycle),
 }
 
 pub struct Session {
@@ -90,14 +124,14 @@ pub struct Session {
     restore_profile: u8,
     restore_brightness: u8,
     armed: bool,
-    blend: Option<Blend>,
+    playback: Playback,
     pub interval: Duration,
 }
 impl Session {
     pub fn begin(state: LightingState) -> Result<Self,String> {
         state.validate()?;
         if !state.is_live() {
-            return Err("Live playback needs an enabled custom palette or random blend".into());
+            return Err("Live playback needs an enabled custom palette, random blend or cycle".into());
         }
         let vendor=hid::Device::open_for_write(hid::lighting_node().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         vendor.ensure_lighting().map_err(|e|e.to_string())?;
@@ -108,13 +142,16 @@ impl Session {
             return Err("Expected one programmable keyboard lamp".into());
         }
         let minimum=Duration::from_micros(u32::from_le_bytes(attributes[19..23].try_into().unwrap()) as u64);
-        let (blend,interval)=if state.effect==Effect::RandomBlend {
-            (Some(Blend::new(state.zones[0],seed())),
-                minimum.max(Duration::from_millis(u64::from(state.blend_interval_ms))))
-        } else { (None,minimum.max(Duration::from_millis(50))) };
+        let (playback,interval)=match state.effect {
+            Effect::RandomBlend => (Playback::Blend(Blend::new(state.zones[0],seed())),
+                minimum.max(Duration::from_millis(u64::from(state.blend_interval_ms)))),
+            Effect::Cycle => (Playback::Cycle(Cycle::new(state.cycle_duration_secs)),
+                minimum.max(cycle_interval(state.cycle_duration_secs))),
+            _ => (Playback::Palette,minimum.max(Duration::from_millis(50))),
+        };
         let mut session=Self { vendor,lamp, restore_profile:state.profile.unwrap_or(1),
             restore_brightness:state.brightness,state,started:Instant::now(),last_poll:Instant::now(),
-            selected_at_start:0,armed:false,blend,interval };
+            selected_at_start:0,armed:false,playback,interval };
         session.armed=true; // Any error from this point must release both control paths.
         session.vendor.send(&vendor_packet(0xAA,&[0,0])).map_err(|e|e.to_string())?;
         thread::sleep(Duration::from_millis(150));
@@ -129,9 +166,10 @@ impl Session {
     /// The live effect being played.
     pub fn state(&self) -> &LightingState { &self.state }
     fn next_frame(&mut self) -> [u8; 10] {
-        match self.blend.as_mut() {
-            Some(blend) => colour_frame(blend.step(), self.state.brightness),
-            None => frame(&self.state, self.started.elapsed()),
+        match &mut self.playback {
+            Playback::Blend(blend) => colour_frame(blend.step(), self.state.brightness),
+            Playback::Cycle(cycle) => colour_frame(cycle.colour_at(self.started.elapsed()), self.state.brightness),
+            Playback::Palette => frame(&self.state, self.started.elapsed()),
         }
     }
     fn query_profile(&self) -> Result<u8,String> {
@@ -205,6 +243,31 @@ mod tests {
             previous=next;
         }
         assert!(targets_reached>=5, "only reached {targets_reached} targets");
+    }
+    #[test]
+    fn cycle_maps_elapsed_time_linearly_and_wraps_to_red() {
+        let cycle = Cycle::new(20);
+        for (hue, expected) in [
+            (0u32, Rgb::new(255, 0, 0)),
+            (30, Rgb::new(255, 128, 0)),
+            (60, Rgb::new(255, 255, 0)),
+            (120, Rgb::new(0, 255, 0)),
+            (180, Rgb::new(0, 255, 255)),
+            (240, Rgb::new(0, 0, 255)),
+            (300, Rgb::new(255, 0, 255)),
+        ] {
+            let elapsed = Duration::from_secs_f64(20.0 * f64::from(hue) / CYCLE_STEPS as f64);
+            assert_eq!(cycle.colour_at(elapsed), expected, "unexpected colour at hue {hue}");
+        }
+        assert_eq!(cycle.colour_at(Duration::from_secs(20)), Rgb::new(255, 0, 0));
+        assert_eq!(cycle.colour_at(Duration::from_secs(40)), Rgb::new(255, 0, 0));
+    }
+    #[test]
+    fn cycle_interval_is_adapted_to_the_full_cycle_duration() {
+        for (seconds, nanos) in [(10, 27_777_777), (20, 55_555_555),
+            (30, 83_333_333), (60, 166_666_666)] {
+            assert_eq!(cycle_interval(seconds), Duration::from_nanos(nanos));
+        }
     }
     #[test]
     fn colour_frames_scale_with_brightness() {

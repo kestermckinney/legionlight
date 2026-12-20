@@ -44,9 +44,22 @@ Use `--system` instead of `--user` for a system-wide remote.
 
 - Full control over keyboard backlight settings
 - Support for static colors, pulse effects, and brightness levels
+- App-driven custom palettes, random blends, and a linear rainbow **Cycle**
 - GPUI desktop application for full customization
 - A GNOME top-bar extension with idle dimming, packaged separately (see below)
 - Compatible with Flatpak packaging
+
+### Live effects
+
+Custom palette, Random blend, and Cycle play through LampArray while the app is
+running. Cycle maps elapsed time linearly across 360 equal hue divisions at full
+saturation and value, starting and returning to red without perceptual colour
+correction. Its **10s**, **20s**, **30s**, and **60s** buttons select the full
+red-to-red duration; the nominal delay between 1° steps is the selected duration
+divided by 360, respecting the keyboard's minimum update interval. Deriving the
+colour from elapsed time keeps HID and polling delays from stretching the cycle.
+These software effects save the chosen colour (or the palette's first colour) as
+a static firmware fallback for use after playback stops.
 
 ## GNOME Extension
 

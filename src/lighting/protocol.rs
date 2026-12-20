@@ -27,6 +27,11 @@ pub enum EncodeError {
 /// AA1 → CB static colour / LED 1 → C8 profile 2 → CE brightness → D0 DC/2.
 /// GUI slots encode native Off; CLI Off without a slot only dims the saved colour.
 pub fn reports_for(state: &LightingState) -> Result<Vec<[u8; REPORT_LEN]>, EncodeError> {
+    // Reject invalid live playback before the worker sends any fallback reports.
+    // Session::begin validates again immediately before taking LampArray control.
+    if state.is_live() {
+        state.validate().map_err(EncodeError::Settings)?;
+    }
     if state.palette.len() > 4 || (state.effect == Effect::CustomCycle && state.palette.len() < 2) || state.profile.is_some_and(|p| !(1..=3).contains(&p)) {
         return Err(EncodeError::Settings("profile or palette is invalid".into()));
     }
@@ -113,7 +118,7 @@ pub fn brightness_report(level: u8) -> Result<[u8; REPORT_LEN], EncodeError> {
     Ok(packet(CMD_BRIGHTNESS, &[level]))
 }
 
-/// What the firmware stores for one slot. The custom palette is never stored.
+/// What the firmware stores for one slot. Software live effects are never stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FirmwareSlot {
     pub enabled: bool,
@@ -167,11 +172,9 @@ fn effect_profile(profile: u8, effect: Option<Effect>, c: Rgb, effect_speed: u8,
         Some(Effect::Static) => (11, 0, 2, true),
         Some(Effect::Breathe) => (4, effect_speed, 2, true),
         Some(Effect::ColourCycle) => (4, effect_speed, 1, false),
-        // C615 native playback only uses the first custom colour. Save a steady
-        // fallback; the worker plays the full palette through LampArray.
-        Some(Effect::CustomCycle) => (11, 0, 2, true),
-        // Random blend likewise stores its starting colour as the fallback.
-        Some(Effect::RandomBlend) => (11, 0, 2, true),
+        // Software effects play through LampArray. Save a steady fallback;
+        // a custom palette uses its first colour rather than the zone colour.
+        Some(Effect::CustomCycle | Effect::RandomBlend | Effect::Cycle) => (11, 0, 2, true),
         None => (0xFF, 0, 0, false),
     };
     let mut payload = vec![profile, 1, 1, 1, 6,
@@ -301,6 +304,41 @@ mod tests {
         assert!(reports_for(&invalid).is_err());
         invalid.palette=vec![Rgb::WHITE];
         assert!(reports_for(&invalid).is_err());
+    }
+    #[test]
+    fn random_blend_and_cycle_save_the_chosen_colour_as_static_fallbacks() {
+        for effect in [Effect::RandomBlend, Effect::Cycle] {
+            let mut state = LightingState::uniform(Rgb::new(17, 83, 201));
+            state.effect = effect;
+            state.profile = Some(2);
+            let reports = reports_for(&state).unwrap();
+            let cb = &reports[1];
+            assert_eq!(cb[4], 2);
+            assert_eq!(cb[10], 11);
+            assert_eq!(cb[12], 0);
+            assert_eq!(cb[21], 1);
+            assert_eq!(&cb[22..28], &[17, 83, 201, 1, 1, 0]);
+            assert_eq!(reports[2][4], 2);
+        }
+    }
+    #[test]
+    fn invalid_live_settings_are_rejected_before_reports_are_encoded() {
+        for seconds in [0, crate::model::CYCLE_DURATION_MAX + 1] {
+            let state = LightingState {
+                effect: Effect::Cycle,
+                cycle_duration_secs: seconds,
+                ..LightingState::uniform(Rgb::WHITE)
+            };
+            assert!(reports_for(&state).is_err());
+        }
+        for interval in [0, crate::model::BLEND_INTERVAL_MAX + 1] {
+            let state = LightingState {
+                effect: Effect::RandomBlend,
+                blend_interval_ms: interval,
+                ..LightingState::uniform(Rgb::WHITE)
+            };
+            assert!(reports_for(&state).is_err());
+        }
     }
     #[test]
     fn independently_edited_slots_preserve_effects_and_selection() {
