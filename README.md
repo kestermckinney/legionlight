@@ -1,5 +1,10 @@
 # Legion Light
 
+[![Latest release](https://img.shields.io/github/v/release/kestermckinney/legionlight?style=flat-square)](https://github.com/kestermckinney/legionlight/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/kestermckinney/legionlight/total?style=flat-square)](https://github.com/kestermckinney/legionlight/releases)
+[![License](https://img.shields.io/github/license/kestermckinney/legionlight?style=flat-square)](LICENSE)
+[![Flatpak](https://img.shields.io/github/actions/workflow/status/kestermckinney/legionlight/flatpak.yml?branch=main&style=flat-square&label=Flatpak)](https://github.com/kestermckinney/legionlight/actions/workflows/flatpak.yml)
+
 Keyboard backlight control for the Lenovo Legion 5 15AHP11 (`83Q7`), in Rust with an optional GPUI desktop app.
 
 The laptop's firmware confirms **one RGB zone**. Static colour and brightness
