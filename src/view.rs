@@ -65,7 +65,7 @@ impl LightingApp {
             .child(div().flex().flex_wrap().gap_2().children([
                 ("static",Effect::Static),("breathe",Effect::Breathe),
                 ("lenovo-colours",Effect::ColourCycle),("custom-palette",Effect::CustomCycle),
-                ("random-blend",Effect::RandomBlend),
+                ("random-blend",Effect::RandomBlend),("cycle",Effect::Cycle),
             ].into_iter().map(|(id,e)|button(id,e.label())
                 .bg(rgb(if self.state.enabled && self.state.effect == e {ACCENT}else{SURFACE}))
                 .on_click(cx.listener(move |app,_,_,cx|app.effect(e,cx)))))
@@ -79,6 +79,13 @@ impl LightingApp {
                     button(("blend-ms",ms as usize),format!("{ms} ms"))
                         .bg(rgb(if self.state.blend_interval_ms==ms {ACCENT}else{SURFACE}))
                         .on_click(cx.listener(move |app,_,_,cx|{app.state.blend_interval_ms=ms;app.state.enabled=true;app.apply(cx);})))));
+        } else if self.state.effect == Effect::Cycle {
+            content = content.child(label("App playback · linear red-to-red rainbow · Fn+Space stores the colour below."))
+                .child(div().flex().flex_wrap().items_center().gap_2().child(label("Full cycle"))
+                    .children([10u16,20,30,60].into_iter().map(|secs|
+                        button(("cycle-secs",secs as usize),format!("{secs}s"))
+                            .bg(rgb(if self.state.cycle_duration_secs==secs {ACCENT}else{SURFACE}))
+                            .on_click(cx.listener(move |app,_,_,cx|{app.state.cycle_duration_secs=secs;app.state.enabled=true;app.apply(cx);})))));
         } else if self.state.effect != Effect::Static {
             content = content.child(div().flex().items_center().gap_2().child(label("Speed"))
                 .children([(1u8,"Slow"),(2,"Normal"),(3,"Fast")].into_iter().map(|(speed,text)|
@@ -159,7 +166,7 @@ impl Render for LightingApp {
         let body=if self.about {
             div().flex().flex_col().gap_3().child("Lenovo Legion 5 · OneZone RGB")
                 .child(label("048d:c615 · model 83Q7 · firmware profiles 1–3"))
-                .child("Static colour and brightness are confirmed on this keyboard. Native pulse and hotkey profiles follow Lenovo’s Windows code. Custom palettes play through LampArray while the app stays open.")
+                .child("Static colour and brightness are confirmed on this keyboard. Native pulse and hotkey profiles follow Lenovo’s Windows code. Custom palettes, random blends and Cycle play through LampArray while the app stays open.")
                 .child("Opening the app reads all three profiles from the firmware (briefly stepping through each slot, then restoring the active one) and shows them; it changes no stored settings. Applying saves the selected profile; Save Fn+Space and Lenovo defaults replace all three.")
                 .child(label("Ctrl+Q exits · Tab focuses the colour field · Enter sets the colour"))
                 .child(label("Window styling follows SeeMyMac’s design handoff and Linux header controls."))

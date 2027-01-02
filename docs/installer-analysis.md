@@ -488,6 +488,13 @@ have been restored. A live-session drop also attempts all restoration steps
 after errors. Custom palettes require the app running; native effects and the
 first-colour fallback continue after exit. Presets retain the full palette.
 
+Random blend and Cycle share this live-session path. Cycle deterministically
+maps elapsed time across 360 full-saturation/full-value HSV hue divisions from
+red back to red. Its persisted full-cycle duration supplies the nominal 360-step
+frame interval, while elapsed-time colour lookup prevents I/O delays from
+stretching the period. It uses the chosen zone colour as its static fallback,
+just as Random blend uses its starting colour.
+
 A temporary Rust program using the production player was run against the
 keyboard. The user confirmed **red → green → blue all fade**. On stop, the
 player restored firmware control and its saved CC report was unchanged. This
@@ -495,7 +502,7 @@ provides runtime confirmation of the Rust path as well as the earlier raw
 standard-report tests. Unit tests additionally check every colour, wraparound,
 dark colour-transition boundaries, speed timing, and brightness scaling.
 
-Final verification: **24 model/protocol/player tests and 4 GPUI tests passed**.
+Final verification: **32 model/protocol/player tests and 4 GPUI tests passed**.
 The added interface test verifies Exit sends Shutdown, remains waiting before
 the worker acknowledgement, and only completes after that acknowledgement.
 The GUI and CLI binaries were rebuilt successfully. Structured confirmation is
